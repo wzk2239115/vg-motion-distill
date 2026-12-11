@@ -33,18 +33,29 @@ def image_ref(value):
     return f"data:{MIME.get(ext, 'image/png')};base64,{encoded}"
 
 
-def call(method, url, key, payload=None):
+def opener(use_proxy):
+    if use_proxy:
+        return urllib.request.build_opener()
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def call(method, url, key, payload=None, use_proxy=False):
     data = None if payload is None else json.dumps(payload).encode()
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Authorization", f"Bearer {key}")
     if payload is not None:
         req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
+        with opener(use_proxy).open(req, timeout=120) as resp:
             return json.loads(resp.read().decode())
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode(errors="replace")[:2000]
         raise SystemExit(f"HTTP {exc.code}: {detail}")
+
+
+def download(url, path, use_proxy=False):
+    with opener(use_proxy).open(url, timeout=120) as resp, open(path, "wb") as handle:
+        handle.write(resp.read())
 
 
 def main():
@@ -57,6 +68,7 @@ def main():
     parser.add_argument("--resolution", default="2K")
     parser.add_argument("--model", default="minimax/MiniMax-H3")
     parser.add_argument("--timeout", type=int, default=1800)
+    parser.add_argument("--use-proxy", action="store_true", help="use http_proxy/https_proxy")
     args = parser.parse_args()
 
     key = os.environ.get("API_360_KEY", "").strip()
@@ -84,7 +96,7 @@ def main():
             "ratio": "adaptive" if args.first_frame else "16:9",
         },
     }
-    created = call("POST", f"{base}/v1/videos/async_generations", key, payload)
+    created = call("POST", f"{base}/v1/videos/async_generations", key, payload, args.use_proxy)
     data = created.get("data") or {}
     task_id = data.get("id")
     if not task_id:
@@ -96,7 +108,7 @@ def main():
     video_url = None
     while time.time() < deadline:
         time.sleep(10)
-        body = call("GET", query, key)
+        body = call("GET", query, key, use_proxy=args.use_proxy)
         item = body.get("data") or {}
         status = str(item.get("status", "")).lower()
         reason = item.get("failure_reason") or ""
@@ -110,7 +122,7 @@ def main():
         raise SystemExit(f"timed out waiting for {task_id}")
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    urllib.request.urlretrieve(video_url, args.out)
+    download(video_url, args.out, args.use_proxy)
     print(args.out, flush=True)
 
 

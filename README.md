@@ -16,6 +16,8 @@ python3 gen_video.py \
 
 不传 `--first-frame` 就是纯文字生成。有渲染好的第一帧时再加 `--first-frame 图片路径`，尾帧用 `--last-frame`。
 
+脚本默认不走 `http_proxy` / `https_proxy`。`api.360.cn` 走代理隧道时，代理会回 403。需要代理时再加 `--use-proxy`。
+
 之后更新代码：`git pull`。
 
 默认 5 秒、2K。提示词里没有机位说明时，会补上一句固定机位。这一步不占 GPU。
