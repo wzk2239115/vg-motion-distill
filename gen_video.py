@@ -19,6 +19,64 @@ def frames_for(seconds):
     return count
 
 
+MARKERS = (
+    "config.json",
+    "preprocessor_config.json",
+    "processor_config.json",
+    "scheduler_config.json",
+    "tokenizer_config.json",
+    "tokenizer.json",
+)
+REQUIRED = (
+    "text_encoder",
+    "tokenizer",
+    "processor",
+    "vae",
+    "audio_vae",
+    "transformer",
+    "scheduler",
+    "audio_scheduler",
+)
+
+
+def folder_ok(path):
+    return os.path.isdir(path) and any(
+        os.path.isfile(os.path.join(path, name)) for name in MARKERS
+    )
+
+
+def locate(model, subfolder):
+    names = [subfolder or ""]
+    if subfolder == "vae":
+        names.append("visual_vae")
+    bases = (model, os.path.join(model, "FL2VA"), os.path.join(model, "Ref2VA"))
+    for base in bases:
+        for name in names:
+            folder = base if not name else os.path.join(base, name)
+            if folder_ok(folder):
+                return base, name or None
+    return None
+
+
+def point_local(pipe, model):
+    missing = []
+    for name, spec in pipe._component_specs.items():
+        if getattr(spec, "default_creation_method", "") != "from_pretrained":
+            continue
+        found = locate(model, spec.subfolder)
+        if found is None:
+            if name in REQUIRED:
+                missing.append(name)
+            continue
+        base, sub = found
+        spec.pretrained_model_name_or_path = base
+        spec.subfolder = sub
+        print(name, os.path.join(base, sub) if sub else base, flush=True)
+    if missing:
+        names = ", ".join(sorted(entry for entry in os.listdir(model) if not entry.startswith(".")))
+        raise SystemExit(f"本地权重里没有: {', '.join(missing)}\n{model} 下有: {names}")
+
+
 def prepare_index(model):
     modular = os.path.join(model, "modular_model_index.json")
     index = os.path.join(model, "model_index.json")
@@ -76,7 +134,11 @@ def main():
     pipe = ModularPipeline.from_pretrained(
         args.model, components_manager=manager, local_files_only=True
     )
-    pipe.load_components(workflow="fl2va", dtype=torch.bfloat16)
+    point_local(pipe, os.path.abspath(args.model))
+    pipe.load_components(workflow="fl2va", dtype=torch.bfloat16, local_files_only=True)
+    blank = [name for name in ("text_encoder", "transformer", "vae") if getattr(pipe, name, None) is None]
+    if blank:
+        raise SystemExit("组件没有从本地载入: " + ", ".join(blank))
 
     call = {
         "prompt": prompt,
