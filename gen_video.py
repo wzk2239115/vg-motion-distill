@@ -2,6 +2,7 @@
 """Generate one clip from the local MiniMax-H3 weights. No network API."""
 
 import argparse
+import json
 import os
 
 DEFAULT_MODEL = os.path.normpath(
@@ -16,6 +17,28 @@ def frames_for(seconds):
     if duration < 5 or duration > 15:
         raise SystemExit("时长要在 5 到 15 秒之间")
     return count
+
+
+def prepare_index(model):
+    modular = os.path.join(model, "modular_model_index.json")
+    index = os.path.join(model, "model_index.json")
+    if os.path.isfile(modular):
+        return
+    if not os.path.isfile(index):
+        fl2va = os.path.join(model, "FL2VA", "model_index.json")
+        if os.path.isfile(fl2va):
+            raise SystemExit(
+                "这个目录只有原始 FL2VA 权重，没有 diffusers 要的 modular_model_index.json。"
+            )
+        raise SystemExit(f"{model} 里没有 model_index.json")
+    with open(index, encoding="utf-8") as handle:
+        data = json.load(handle)
+    if "_blocks_class_name" not in data:
+        raise SystemExit(
+            "model_index.json 不是 MiniMax-H3 的 modular 索引，_class_name="
+            + str(data.get("_class_name"))
+        )
+    os.symlink("model_index.json", modular)
 
 
 def main():
@@ -38,6 +61,7 @@ def main():
             raise SystemExit(f"找不到图片 {path}")
 
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    prepare_index(args.model)
     import torch
     from diffusers import ComponentsManager, ModularPipeline
     from diffusers.utils import load_image

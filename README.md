@@ -14,3 +14,5 @@ cd /home/jovyan/exploitgym/vg-motion-distill
 ```
 
 默认 5 秒、960×544。有首帧再加 `--first-frame 图片路径`，尾帧用 `--last-frame`。完整画幅是 `--width 1344 --height 768`。
+
+`h3-venv` 里的 torch 可以直接用。如果 diffusers 去读普通的 `model_index.json`，它会顺带导入 Cosmos，再导入 OpenCV，无头机器上就会缺 `libGL.so.1`。仓库根上的那份索引其实是 modular 格式，脚本会补一个 `modular_model_index.json` 的链接，避开这条导入。
