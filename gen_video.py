@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Submit one MiniMax-H3 clip and save the mp4. This step does not use a GPU."""
+"""Submit one MiniMax-H3 clip through the 360 video API and save the mp4."""
 
 import argparse
 import base64
@@ -8,15 +8,18 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
-DEFAULT_BASE = "https://api.minimax.io"
+DEFAULT_BASE = "https://api.360.cn"
 MIME = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".png": "image/png",
     ".webp": "image/webp",
 }
+DONE = {"success", "succeeded"}
+FAILED = {"fail", "failed", "error", "cancelled", "canceled"}
 
 
 def image_ref(value):
@@ -42,91 +45,65 @@ def call(method, url, key, payload=None):
         raise SystemExit(f"HTTP {exc.code}: {detail}")
 
 
-def task_of(body):
-    if isinstance(body.get("task"), dict):
-        return body["task"]
-    return body
-
-
-def task_id_of(body):
-    task = task_of(body)
-    for key in ("task_id", "id"):
-        if body.get(key):
-            return body[key]
-        if task.get(key):
-            return task[key]
-    raise SystemExit(f"no task_id in response: {json.dumps(body)[:2000]}")
-
-
-def build_content(prompt, first, last):
-    content = [{"type": "text", "text": prompt}]
-    if first:
-        content.append(
-            {
-                "type": "image_url",
-                "role": "first_frame",
-                "image_url": {"url": image_ref(first)},
-            }
-        )
-    if last:
-        content.append(
-            {
-                "type": "image_url",
-                "role": "last_frame",
-                "image_url": {"url": image_ref(last)},
-            }
-        )
-    return content
-
-
 def main():
-    parser = argparse.ArgumentParser(description="Generate one MiniMax-H3 clip")
+    parser = argparse.ArgumentParser(description="Generate one clip via 360 MiniMax-H3")
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--first-frame", help="local image or http(s) url")
     parser.add_argument("--last-frame", help="local image or http(s) url")
     parser.add_argument("--out", default="out/clip.mp4")
     parser.add_argument("--duration", type=int, default=5)
-    parser.add_argument("--resolution", default="768P", choices=("480P", "768P", "2K"))
-    parser.add_argument("--model", default="MiniMax-H3")
+    parser.add_argument("--resolution", default="2K")
+    parser.add_argument("--model", default="minimax/MiniMax-H3")
     parser.add_argument("--timeout", type=int, default=1800)
     args = parser.parse_args()
 
-    key = os.environ.get("MINIMAX_API_KEY", "").strip()
+    key = os.environ.get("API_360_KEY", "").strip()
     if not key:
-        raise SystemExit("set MINIMAX_API_KEY")
-    base = os.environ.get("MINIMAX_BASE_URL", DEFAULT_BASE).rstrip("/")
+        raise SystemExit("set API_360_KEY to the key in your OpenCode 360 provider")
+    base = os.environ.get("API_360_BASE_URL", DEFAULT_BASE).rstrip("/")
 
     prompt = args.prompt
-    if "camera" not in prompt.lower():
+    if not any(word in prompt.lower() for word in ("camera", "镜头", "机位")):
         prompt = prompt.rstrip() + " The camera stays fixed."
+
+    content = [{"type": "text", "text": prompt}]
+    if args.first_frame:
+        content.append({"type": "image_url", "image_url": {"url": image_ref(args.first_frame)}})
+    if args.last_frame:
+        content.append({"type": "image_url", "image_url": {"url": image_ref(args.last_frame)}})
 
     payload = {
         "model": args.model,
-        "content": build_content(prompt, args.first_frame, args.last_frame),
+        "content": content,
         "duration": args.duration,
-        "resolution": args.resolution,
-        "generate_audio": False,
+        "extra_body": {
+            "resolution": args.resolution,
+            "duration": args.duration,
+            "ratio": "adaptive" if args.first_frame else "16:9",
+        },
     }
-    if not args.first_frame:
-        payload["ratio"] = "16:9"
-
-    created = call("POST", f"{base}/v2/video_generation", key, payload)
-    task_id = task_id_of(created)
+    created = call("POST", f"{base}/v1/videos/async_generations", key, payload)
+    data = created.get("data") or {}
+    task_id = data.get("id")
+    if not task_id:
+        raise SystemExit(f"no task id: {json.dumps(created)[:2000]}")
     print(f"task_id {task_id}", flush=True)
 
+    query = f"{base}/v1/videos/async_generations/{urllib.parse.quote(task_id, safe='')}"
     deadline = time.time() + args.timeout
     video_url = None
     while time.time() < deadline:
         time.sleep(10)
-        body = call("GET", f"{base}/v2/query/video_generation/{task_id}", key)
-        task = task_of(body)
-        status = str(task.get("status", "")).lower()
+        body = call("GET", query, key)
+        item = body.get("data") or {}
+        status = str(item.get("status", "")).lower()
+        reason = item.get("failure_reason") or ""
         print(f"status {status}", flush=True)
-        if status in ("succeeded", "success"):
-            video_url = (task.get("content") or {}).get("url")
+        if reason or status in FAILED:
+            raise SystemExit(f"generation {status}: {reason or json.dumps(item)[:2000]}")
+        if status in DONE or item.get("url"):
+            video_url = item.get("url")
             break
-        if status in ("failed", "fail", "cancelled", "canceled"):
-            raise SystemExit(f"generation {status}: {json.dumps(task)[:2000]}")
     if not video_url:
         raise SystemExit(f"timed out waiting for {task_id}")
 
