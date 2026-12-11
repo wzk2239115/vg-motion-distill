@@ -1,0 +1,5 @@
+.env
+out/
+__pycache__/
+*.mp4
+*.pyc
