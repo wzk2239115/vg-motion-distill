@@ -7,18 +7,17 @@
 ## 在内网机器上
 
 ```bash
-cd /home/jovyan/h800fast/wangzekai
-git clone -b cursor/minimal-h3-client-f016 https://github.com/wzk2239115/vg-motion-distill.git
-cd vg-motion-distill
+cd /home/jovyan/exploitgym/vg-motion-distill
 export API_360_KEY=你在 OpenCode 里填的 360 密钥
 python3 gen_video.py \
   --prompt "A person picks up the box on the table and walks forward." \
-  --first-frame first.png \
   --out out/clip.mp4
 ```
 
+不传 `--first-frame` 就是纯文字生成。有渲染好的第一帧时再加 `--first-frame 图片路径`，尾帧用 `--last-frame`。
+
 之后更新代码：`git pull`。
 
-默认 5 秒、2K。第一张图是首帧，`--last-frame` 是尾帧。提示词里没有机位说明时，会补上一句固定机位。这一步不占 GPU。
+默认 5 秒、2K。提示词里没有机位说明时，会补上一句固定机位。这一步不占 GPU。
 
 当前这台机器是 8 张 RTX A6000，48GB，空闲。

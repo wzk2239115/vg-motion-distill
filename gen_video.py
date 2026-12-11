@@ -25,6 +25,8 @@ FAILED = {"fail", "failed", "error", "cancelled", "canceled"}
 def image_ref(value):
     if value.startswith(("http://", "https://", "data:")):
         return value
+    if not os.path.isfile(value):
+        raise SystemExit(f"找不到图片 {value}。不传 --first-frame 就是纯文字生成。")
     ext = os.path.splitext(value)[1].lower()
     with open(value, "rb") as handle:
         encoded = base64.b64encode(handle.read()).decode("ascii")
