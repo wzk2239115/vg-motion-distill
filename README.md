@@ -1,25 +1,16 @@
 # vg-motion-distill
 
-视频到机器人动作的数据管道。代码从这里同步到内网机器，密钥和生成结果不进仓库。
+视频从本机的 MiniMax-H3 权重生成，不走 360，也不走外网。
 
-视频走 360 智脑，模型名是 `minimax/MiniMax-H3`。这和 OpenCode 里那个 360 供应商是同一把密钥、同一个域名。OpenCode 用它做对话；这里用的是视频接口 `POST /v1/videos/async_generations`。
+模型目录默认是仓库旁边的 `../MiniMax-H3`。这台机器上就是 `/home/jovyan/exploitgym/MiniMax-H3`。换目录时设置 `MINIMAX_H3_PATH`。
 
-## 在内网机器上
+开源权重大约是 768p，不是 2K。Transformer 和文本编码器各约 62GB，一张 48GB 的 A6000 放不下，脚本把权重放在内存里，用到时再送到 GPU。
 
 ```bash
 cd /home/jovyan/exploitgym/vg-motion-distill
-export API_360_KEY=你在 OpenCode 里填的 360 密钥
-python3 gen_video.py \
+../h3-venv/bin/python gen_video.py \
   --prompt "A person picks up the box on the table and walks forward." \
   --out out/clip.mp4
 ```
 
-不传 `--first-frame` 就是纯文字生成。有渲染好的第一帧时再加 `--first-frame 图片路径`，尾帧用 `--last-frame`。
-
-脚本默认不走 `http_proxy` / `https_proxy`。`api.360.cn` 走代理隧道时，代理会回 403。需要代理时再加 `--use-proxy`。
-
-之后更新代码：`git pull`。
-
-默认 5 秒、2K。提示词里没有机位说明时，会补上一句固定机位。这一步不占 GPU。
-
-当前这台机器是 8 张 RTX A6000，48GB，空闲。
+默认 5 秒、960×544。有首帧再加 `--first-frame 图片路径`，尾帧用 `--last-frame`。完整画幅是 `--width 1344 --height 768`。

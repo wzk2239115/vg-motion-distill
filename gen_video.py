@@ -1,134 +1,84 @@
 #!/usr/bin/env python3
-"""Submit one MiniMax-H3 clip through the 360 video API and save the mp4."""
+"""Generate one clip from the local MiniMax-H3 weights. No network API."""
 
 import argparse
-import base64
-import json
 import os
-import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
-DEFAULT_BASE = "https://api.360.cn"
-MIME = {
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".png": "image/png",
-    ".webp": "image/webp",
-}
-DONE = {"success", "succeeded"}
-FAILED = {"fail", "failed", "error", "cancelled", "canceled"}
+DEFAULT_MODEL = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "MiniMax-H3")
+)
 
 
-def image_ref(value):
-    if value.startswith(("http://", "https://", "data:")):
-        return value
-    if not os.path.isfile(value):
-        raise SystemExit(f"找不到图片 {value}。不传 --first-frame 就是纯文字生成。")
-    ext = os.path.splitext(value)[1].lower()
-    with open(value, "rb") as handle:
-        encoded = base64.b64encode(handle.read()).decode("ascii")
-    return f"data:{MIME.get(ext, 'image/png')};base64,{encoded}"
-
-
-def opener(use_proxy):
-    if use_proxy:
-        return urllib.request.build_opener()
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
-def call(method, url, key, payload=None, use_proxy=False):
-    data = None if payload is None else json.dumps(payload).encode()
-    req = urllib.request.Request(url, data=data, method=method)
-    req.add_header("Authorization", f"Bearer {key}")
-    if payload is not None:
-        req.add_header("Content-Type", "application/json")
-    try:
-        with opener(use_proxy).open(req, timeout=120) as resp:
-            return json.loads(resp.read().decode())
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode(errors="replace")[:2000]
-        raise SystemExit(f"HTTP {exc.code}: {detail}")
-
-
-def download(url, path, use_proxy=False):
-    with opener(use_proxy).open(url, timeout=120) as resp, open(path, "wb") as handle:
-        handle.write(resp.read())
+def frames_for(seconds):
+    raw = max(1, round(seconds * 24))
+    count = 17 * ((max(raw, 5) - 5 + 16) // 17) + 5
+    duration = count / 24
+    if duration < 5 or duration > 15:
+        raise SystemExit("时长要在 5 到 15 秒之间")
+    return count
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate one clip via 360 MiniMax-H3")
+    parser = argparse.ArgumentParser(description="Generate one clip with local MiniMax-H3")
     parser.add_argument("--prompt", required=True)
-    parser.add_argument("--first-frame", help="local image or http(s) url")
-    parser.add_argument("--last-frame", help="local image or http(s) url")
+    parser.add_argument("--first-frame")
+    parser.add_argument("--last-frame")
     parser.add_argument("--out", default="out/clip.mp4")
-    parser.add_argument("--duration", type=int, default=5)
-    parser.add_argument("--resolution", default="2K")
-    parser.add_argument("--model", default="minimax/MiniMax-H3")
-    parser.add_argument("--timeout", type=int, default=1800)
-    parser.add_argument("--use-proxy", action="store_true", help="use http_proxy/https_proxy")
+    parser.add_argument("--seconds", type=float, default=5)
+    parser.add_argument("--width", type=int, default=960)
+    parser.add_argument("--height", type=int, default=544)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--model", default=os.environ.get("MINIMAX_H3_PATH", DEFAULT_MODEL))
     args = parser.parse_args()
 
-    key = os.environ.get("API_360_KEY", "").strip()
-    if not key:
-        raise SystemExit("set API_360_KEY to the key in your OpenCode 360 provider")
-    base = os.environ.get("API_360_BASE_URL", DEFAULT_BASE).rstrip("/")
+    if not os.path.isdir(args.model):
+        raise SystemExit(f"找不到本地模型目录 {args.model}")
+    for path in (args.first_frame, args.last_frame):
+        if path and not os.path.isfile(path):
+            raise SystemExit(f"找不到图片 {path}")
+
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    import torch
+    from diffusers import ComponentsManager, ModularPipeline
+    from diffusers.utils import load_image
+    from diffusers.utils.export_utils import encode_video
 
     prompt = args.prompt
     if not any(word in prompt.lower() for word in ("camera", "镜头", "机位")):
         prompt = prompt.rstrip() + " The camera stays fixed."
 
-    content = [{"type": "text", "text": prompt}]
-    if args.first_frame:
-        content.append({"type": "image_url", "image_url": {"url": image_ref(args.first_frame)}})
-    if args.last_frame:
-        content.append({"type": "image_url", "image_url": {"url": image_ref(args.last_frame)}})
+    manager = ComponentsManager()
+    manager.enable_auto_cpu_offload(device="cuda")
+    pipe = ModularPipeline.from_pretrained(
+        args.model, components_manager=manager, local_files_only=True
+    )
+    pipe.load_components(workflow="fl2va", dtype=torch.bfloat16)
 
-    payload = {
-        "model": args.model,
-        "content": content,
-        "duration": args.duration,
-        "extra_body": {
-            "resolution": args.resolution,
-            "duration": args.duration,
-            "ratio": "adaptive" if args.first_frame else "16:9",
-        },
+    call = {
+        "prompt": prompt,
+        "num_frames": frames_for(args.seconds),
+        "height": args.height,
+        "width": args.width,
+        "generator": torch.Generator().manual_seed(args.seed),
+        "output": ["videos", "audio", "sampling_rate"],
     }
-    created = call("POST", f"{base}/v1/videos/async_generations", key, payload, args.use_proxy)
-    data = created.get("data") or {}
-    task_id = data.get("id")
-    if not task_id:
-        raise SystemExit(f"no task id: {json.dumps(created)[:2000]}")
-    print(f"task_id {task_id}", flush=True)
+    if args.first_frame:
+        call["image"] = load_image(args.first_frame)
+    if args.last_frame:
+        call["last_image"] = load_image(args.last_frame)
 
-    query = f"{base}/v1/videos/async_generations/{urllib.parse.quote(task_id, safe='')}"
-    deadline = time.time() + args.timeout
-    video_url = None
-    while time.time() < deadline:
-        time.sleep(10)
-        body = call("GET", query, key, use_proxy=args.use_proxy)
-        item = body.get("data") or {}
-        status = str(item.get("status", "")).lower()
-        reason = item.get("failure_reason") or ""
-        print(f"status {status}", flush=True)
-        if reason or status in FAILED:
-            raise SystemExit(f"generation {status}: {reason or json.dumps(item)[:2000]}")
-        if status in DONE or item.get("url"):
-            video_url = item.get("url")
-            break
-    if not video_url:
-        raise SystemExit(f"timed out waiting for {task_id}")
-
+    print(f"model {args.model}", flush=True)
+    results = pipe(**call)
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    download(video_url, args.out, args.use_proxy)
+    encode_video(
+        results["videos"][0],
+        fps=24,
+        output_path=args.out,
+        audio=results["audio"][0],
+        audio_sample_rate=results["sampling_rate"],
+    )
     print(args.out, flush=True)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except urllib.error.URLError as exc:
-        print(exc, file=sys.stderr)
-        raise SystemExit(1)
+    main()
